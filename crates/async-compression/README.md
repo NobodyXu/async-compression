@@ -19,8 +19,9 @@ The minimum supported Rust version (MSRV) is the `rust-version` declared in
 the unstable backends and the test suite need newer toolchains.
 
 Some of our dependencies require a newer Rust in their latest releases, so on
-the MSRV you need a lockfile that respects `rust-version`. Generate it with any
-Cargo 1.84 or newer:
+the MSRV you need a lockfile that respects `rust-version`. Declare
+`rust-version` in your own `Cargo.toml` (the resolver uses your workspace's
+value, not ours), then generate the lockfile with any Cargo 1.84 or newer:
 
 ```bash
 CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo generate-lockfile

@@ -22,6 +22,8 @@ jobs:
         CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo generate-lockfile
         # deflate64 0.1.11+ uses `unbounded_shr` (Rust 1.87) without declaring a
         # rust-version, so the MSRV-aware resolver cannot skip it.
+        # If this job starts failing without a related change, a dependency
+        # raised its MSRV without declaring it; pin it like deflate64 here.
         cargo update -p deflate64 --precise 0.1.10
     - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
       with:
