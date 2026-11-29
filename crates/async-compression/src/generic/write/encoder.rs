@@ -167,6 +167,11 @@ macro_rules! impl_encoder {
                 self.writer.into_inner()
             }
 
+            pub fn with_buffer_capacity(mut self, cap: usize) -> Self {
+                self.writer.set_capacity(cap);
+                self
+            }
+
             pub fn new(writer: W, encoder: E) -> Self {
                 Self {
                     writer: BufWriter::new(writer),

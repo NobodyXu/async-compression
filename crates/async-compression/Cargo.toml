@@ -121,6 +121,10 @@ name = "gzip"
 required-features = ["gzip"]
 
 [[test]]
+name = "write-buffer-capacity"
+required-features = ["gzip"]
+
+[[test]]
 name = "lz4"
 required-features = ["lz4"]
 

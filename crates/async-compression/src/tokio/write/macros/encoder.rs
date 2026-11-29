@@ -60,6 +60,32 @@ macro_rules! encoder {
             pub fn into_inner(self) -> $inner {
                 self.inner.into_inner()
             }
+
+            /// Sets the capacity of the buffer that holds compressed data before it is written to
+            /// the underlying writer, and returns `self`.
+            ///
+            /// The default is currently 8 KiB (for lz4, the size of one block), but may change in
+            /// the future. The encoder writes to the underlying writer at most this many bytes at a
+            /// time, so a larger buffer helps writers with a high cost per write call, such as
+            /// `tokio::fs::File`, where every write is a round trip to the blocking thread pool:
+            /// there a 128 KiB buffer is several times faster than the default. Wrapping the
+            /// underlying writer in a large `tokio::io::BufWriter` has a similar effect, at the
+            /// cost of an extra copy.
+            ///
+            /// For lz4, a capacity smaller than the default works, but every block then goes
+            /// through an extra internal copy.
+            ///
+            /// Data that is already buffered is kept, and the new capacity is never smaller than
+            /// its length.
+            ///
+            /// # Panics
+            ///
+            /// Panics if `cap` is zero.
+            pub fn with_buffer_capacity(self, cap: usize) -> Self {
+                Self {
+                    inner: self.inner.with_buffer_capacity(cap),
+                }
+            }
         }
 
         impl<$inner: tokio::io::AsyncWrite> tokio::io::AsyncWrite for $name<$inner> {

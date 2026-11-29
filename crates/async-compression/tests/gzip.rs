@@ -261,3 +261,29 @@ fn gzip_bufread_decompress_rejects_wrong_header_crc() {
     let err = block_on(decoder.read_to_end(&mut output)).unwrap_err();
     assert_eq!(err.to_string(), "CRC computed for header does not match");
 }
+
+#[test]
+#[ntest::timeout(10000)]
+#[cfg(feature = "futures-io")]
+fn bufread_encoder_one_byte_reads_with_pending_source() {
+    use futures::{
+        executor::block_on,
+        io::{AsyncReadExt as _, BufReader, Cursor},
+    };
+    use futures_test::io::AsyncReadTestExt as _;
+
+    // An inner reader that returns Pending makes the encoder sync flush, and a 1-byte read leaves
+    // a single free byte for every flush call. This used to make the flush loop forever.
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    block_on(async {
+        let mut encoder = bufread::Encoder::new(BufReader::new(
+            Cursor::new(data.clone()).interleave_pending(),
+        ));
+        let mut out = Vec::new();
+        let mut byte = [0u8; 1];
+        while encoder.read(&mut byte).await.unwrap() == 1 {
+            out.push(byte[0]);
+        }
+        assert_eq!(sync::decompress(&out), data);
+    });
+}
