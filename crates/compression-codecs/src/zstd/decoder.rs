@@ -106,13 +106,26 @@ impl DecodeV2 for ZstdDecoder {
 
 impl DecodedSize for ZstdDecoder {
     /// Returns the decompressed size recorded in the header of the first
-    /// frame in `input`.
+    /// frame in `input`, skipping any leading skippable frames.
     ///
     /// Only the frame header needs to be present. Fails if the header is
     /// incomplete or corrupt, or if the frame does not record its content
     /// size (for example when it was written by a streaming encoder that did
     /// not know the input size up front).
-    fn decoded_size(input: &[u8]) -> Result<u64> {
+    fn decoded_size(mut input: &[u8]) -> Result<u64> {
+        // Skippable frames (magic 0x184D2A50..=0x184D2A5F) carry no content,
+        // and `ZSTD_getFrameContentSize` reports 0 for them, so skip past
+        // them. Only their 8-byte header and declared length are needed.
+        while let [m0, m1, m2, m3, s0, s1, s2, s3, rest @ ..] = input {
+            let magic = u32::from_le_bytes([*m0, *m1, *m2, *m3]);
+            if magic & 0xFFFF_FFF0 != 0x184D_2A50 {
+                break;
+            }
+            let size = u32::from_le_bytes([*s0, *s1, *s2, *s3]) as usize;
+            input = rest.get(size..).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "truncated zstd skippable frame")
+            })?;
+        }
         zstd_safe::get_frame_content_size(input)
             .map_err(|_| {
                 io::Error::new(
@@ -145,11 +158,32 @@ mod tests {
     fn decoded_size_needs_only_frame_header() {
         let data = vec![7u8; 100_000];
         let compressed = libzstd::bulk::compress(&data, 3).unwrap();
-        // The frame header is at most 18 bytes.
+        // Find the shortest prefix that is accepted: that is the frame header.
+        let header_len = (1..=compressed.len())
+            .find(|&n| ZstdDecoder::decoded_size(&compressed[..n]).is_ok())
+            .unwrap();
+        assert!(header_len < compressed.len());
         assert_eq!(
-            ZstdDecoder::decoded_size(&compressed[..18]).unwrap(),
+            ZstdDecoder::decoded_size(&compressed[..header_len]).unwrap(),
             100_000
         );
+        let err = ZstdDecoder::decoded_size(&compressed[..header_len - 1]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn decoded_size_skips_leading_skippable_frames() {
+        let data = vec![7u8; 100_000];
+        let mut input = vec![0x50, 0x2A, 0x4D, 0x18, 4, 0, 0, 0, 1, 2, 3, 4];
+        input.extend(vec![0x5F, 0x2A, 0x4D, 0x18, 0, 0, 0, 0]);
+        input.extend(libzstd::bulk::compress(&data, 3).unwrap());
+        assert_eq!(libzstd::decode_all(&input[..]).unwrap(), data);
+
+        assert_eq!(ZstdDecoder::decoded_size(&input).unwrap(), 100_000);
+
+        // A skippable frame whose declared length runs past the input.
+        let err = ZstdDecoder::decoded_size(&input[..10]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
