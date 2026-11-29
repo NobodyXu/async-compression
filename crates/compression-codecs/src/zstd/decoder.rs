@@ -108,20 +108,20 @@ impl DecodedSize for ZstdDecoder {
     /// Returns the decompressed size recorded in the header of the first
     /// frame in `input`, skipping any leading skippable frames.
     ///
-    /// Only the frame header needs to be present. Fails if the header is
-    /// incomplete or corrupt, or if the frame does not record its content
+    /// Only the frame header, plus any leading skippable frames in full,
+    /// needs to be present. Fails if the header is incomplete or corrupt, or if the frame does not record its content
     /// size (for example when it was written by a streaming encoder that did
     /// not know the input size up front).
     ///
     /// If `input` holds several concatenated frames (for example
-    /// `cat a.zst b.zst`), only the first one is counted. This matches the
-    /// decoder, which stops after the first frame unless multiple members
-    /// are enabled. Summing every frame would need the whole input, since a
-    /// frame can only be skipped once its compressed length is known.
+    /// `cat a.zst b.zst`), only the first non-skippable frame is counted.
+    /// Summing every frame would need the whole input, since a frame can
+    /// only be skipped once its compressed length is known.
     fn decoded_size(mut input: &[u8]) -> Result<u64> {
         // Skippable frames (magic 0x184D2A50..=0x184D2A5F) carry no content,
         // and `ZSTD_getFrameContentSize` reports 0 for them, so skip past
-        // them. Only their 8-byte header and declared length are needed.
+        // them. Each one must be present in full: its 8-byte header and the
+        // whole payload.
         while let [m0, m1, m2, m3, s0, s1, s2, s3, rest @ ..] = input {
             let magic = u32::from_le_bytes([*m0, *m1, *m2, *m3]);
             if magic & 0xFFFF_FFF0 != 0x184D_2A50 {
