@@ -261,3 +261,57 @@ fn gzip_bufread_decompress_rejects_wrong_header_crc() {
     let err = block_on(decoder.read_to_end(&mut output)).unwrap_err();
     assert_eq!(err.to_string(), "CRC computed for header does not match");
 }
+
+#[test]
+#[ntest::timeout(10000)]
+#[cfg(feature = "futures-io")]
+fn bufread_encoder_one_byte_reads_with_pending_source() {
+    use futures::{
+        executor::block_on,
+        io::{AsyncReadExt as _, BufReader, Cursor},
+    };
+    use futures_test::io::AsyncReadTestExt as _;
+
+    // An inner reader that returns Pending makes the encoder sync flush, and a 1-byte read leaves
+    // a single free byte for every flush call. This used to make the flush loop forever.
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    block_on(async {
+        let mut encoder = bufread::Encoder::new(BufReader::new(
+            Cursor::new(data.clone()).interleave_pending(),
+        ));
+        let mut out = Vec::new();
+        let mut byte = [0u8; 1];
+        while encoder.read(&mut byte).await.unwrap() == 1 {
+            out.push(byte[0]);
+        }
+        assert_eq!(sync::decompress(&out), data);
+    });
+}
+
+#[test]
+#[ntest::timeout(10000)]
+#[cfg(feature = "futures-io")]
+fn write_encoder_flush_on_one_byte_pending_writer() {
+    use async_compression::futures::write::GzipEncoder;
+    use futures::{executor::block_on, io::AsyncWriteExt as _};
+    use futures_test::io::AsyncWriteTestExt as _;
+
+    // With the default buffer, a writer that takes one byte and then returns Pending leaves a
+    // single free byte for every flush call. This used to make `flush` loop forever.
+    let mut x: u32 = 1;
+    let data: Vec<u8> = (0..100_000)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            b"abcdefgh  \n"[(x >> 28) as usize % 11]
+        })
+        .collect();
+    block_on(async {
+        let writer = Vec::new().limited_write(1).interleave_pending_write();
+        let mut encoder = GzipEncoder::new(writer);
+        encoder.write_all(&data).await.unwrap();
+        encoder.flush().await.unwrap();
+        encoder.close().await.unwrap();
+        let out = encoder.into_inner().into_inner().into_inner();
+        assert_eq!(sync::decompress(&out), data);
+    });
+}
