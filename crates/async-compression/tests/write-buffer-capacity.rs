@@ -63,6 +63,24 @@ mod tokio_io {
         assert_eq!(decoder.into_inner(), data);
     }
 
+    #[tokio::test]
+    async fn flush_with_tiny_buffer() {
+        // A sync flush emits a 5-byte empty block, so with 1- or 5-byte buffers the output buffer
+        // is full after every flush call. The flush must still complete.
+        let data = sample(20_000);
+        for cap in [1, 2, 5, 6] {
+            let mut encoder = GzipEncoder::new(Vec::new()).with_buffer_capacity(cap);
+            for chunk in data.chunks(7_000) {
+                encoder.write_all(chunk).await.unwrap();
+                encoder.flush().await.unwrap();
+            }
+            encoder.shutdown().await.unwrap();
+            let mut decoder = flate2::write::GzDecoder::new(Vec::new());
+            decoder.write_all(&encoder.into_inner()).unwrap();
+            assert_eq!(decoder.finish().unwrap(), data, "cap = {cap}");
+        }
+    }
+
     #[test]
     #[should_panic = "buffer capacity must be greater than zero"]
     fn zero_capacity_panics() {
@@ -101,6 +119,25 @@ mod futures_io {
                     "cap = {cap}"
                 );
             }
+        });
+    }
+
+    #[test]
+    fn flush_with_default_buffer_on_one_byte_writer() {
+        // With the default buffer, a writer that takes one byte and then returns Pending leaves
+        // a single free byte for every flush call, which used to make `flush` loop forever.
+        let data = sample(100_000);
+        block_on(async {
+            let writer = Vec::new().limited_write(1).interleave_pending_write();
+            let mut encoder = GzipEncoder::new(writer);
+            encoder.write_all(&data).await.unwrap();
+            encoder.flush().await.unwrap();
+            encoder.close().await.unwrap();
+            let mut decoder = flate2::write::GzDecoder::new(Vec::new());
+            decoder
+                .write_all(&encoder.into_inner().into_inner().into_inner())
+                .unwrap();
+            assert_eq!(decoder.finish().unwrap(), data);
         });
     }
 }
