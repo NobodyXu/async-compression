@@ -1,0 +1,45 @@
+name: msrv
+
+env:
+  RUST_BACKTRACE: 1
+
+jobs:
+  check:
+    name: cargo check on MSRV
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      with: { toolchain: stable, cache: false }
+    - name: Read MSRV from Cargo.toml
+      id: msrv
+      run: |
+        msrv="$(cargo metadata --no-deps --format-version 1 \
+          | jq -r '.packages[] | select(.name == "async-compression") | .rust_version')"
+        echo "version=${msrv}" >> "$GITHUB_OUTPUT"
+    - name: Resolve dependencies that support the MSRV
+      run: |
+        CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo generate-lockfile
+        # deflate64 0.1.11+ uses `unbounded_shr` (Rust 1.87) without declaring a
+        # rust-version, so the MSRV-aware resolver cannot skip it.
+        cargo update -p deflate64 --precise 0.1.10
+    - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      with:
+        toolchain: ${{ steps.msrv.outputs.version }}
+        cache: false
+    # Only the libraries: several dev-dependencies use edition 2024, which the
+    # MSRV toolchain cannot parse. Unstable backends are not covered by the MSRV.
+    - run: |
+        cargo +${{ steps.msrv.outputs.version }} check --locked --workspace \
+          --features async-compression/all,async-compression/xz2,async-compression/zstdmt
+    - run: |
+        cargo +${{ steps.msrv.outputs.version }} check --locked --workspace --no-default-features
+
+on:
+  push:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
