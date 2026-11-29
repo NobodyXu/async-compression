@@ -112,7 +112,7 @@ impl BufWriter {
             ready!(self.flush_buf(poll_write))?;
             poll_write(buf)
         } else if (self.buf.len() - self.buffered) >= buf.len() {
-            self.buf[self.buffered..].copy_from_slice(buf);
+            self.buf[self.buffered..self.buffered + buf.len()].copy_from_slice(buf);
             self.buffered += buf.len();
 
             Poll::Ready(Ok(buf.len()))
@@ -273,3 +273,33 @@ macro_rules! impl_buf_writer {
     };
 }
 pub(crate) use impl_buf_writer;
+
+#[cfg(test)]
+mod tests {
+    use super::BufWriter;
+    use std::{io, task::Poll};
+
+    fn drain(writer: &mut BufWriter, chunk: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut write = |buf: &[u8]| -> Poll<io::Result<usize>> {
+            let n = buf.len().min(chunk);
+            out.extend_from_slice(&buf[..n]);
+            Poll::Ready(Ok(n))
+        };
+        assert!(matches!(writer.flush_buf(&mut write), Poll::Ready(Ok(()))));
+        out
+    }
+
+    #[test]
+    fn poll_write_into_partially_filled_buffer() {
+        let mut writer = BufWriter::with_capacity(16);
+        let mut pending = |_: &[u8]| -> Poll<io::Result<usize>> { Poll::Pending };
+        for chunk in [&b"abc"[..], b"defg", b"hi"] {
+            assert!(matches!(
+                writer.poll_write(chunk, &mut pending),
+                Poll::Ready(Ok(n)) if n == chunk.len()
+            ));
+        }
+        assert_eq!(drain(&mut writer, 4), b"abcdefghi");
+    }
+}
