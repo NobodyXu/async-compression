@@ -112,6 +112,12 @@ impl DecodedSize for ZstdDecoder {
     /// incomplete or corrupt, or if the frame does not record its content
     /// size (for example when it was written by a streaming encoder that did
     /// not know the input size up front).
+    ///
+    /// If `input` holds several concatenated frames (for example
+    /// `cat a.zst b.zst`), only the first one is counted. This matches the
+    /// decoder, which stops after the first frame unless multiple members
+    /// are enabled. Summing every frame would need the whole input, since a
+    /// frame can only be skipped once its compressed length is known.
     fn decoded_size(mut input: &[u8]) -> Result<u64> {
         // Skippable frames (magic 0x184D2A50..=0x184D2A5F) carry no content,
         // and `ZSTD_getFrameContentSize` reports 0 for them, so skip past
@@ -184,6 +190,15 @@ mod tests {
         // A skippable frame whose declared length runs past the input.
         let err = ZstdDecoder::decoded_size(&input[..10]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn decoded_size_counts_only_first_frame() {
+        let first = libzstd::bulk::compress(&[7u8; 100_000], 3).unwrap();
+        let second = libzstd::bulk::compress(&[9u8; 50_000], 3).unwrap();
+        let input = [first, second].concat();
+
+        assert_eq!(ZstdDecoder::decoded_size(&input).unwrap(), 100_000);
     }
 
     #[test]
