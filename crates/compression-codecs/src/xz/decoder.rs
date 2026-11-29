@@ -9,6 +9,9 @@ use std::{
 #[derive(Debug)]
 pub struct XzDecoder {
     inner: Xz2Decoder,
+    /// `Some` while skipping the stream padding after a stream, holding how many more null bytes
+    /// are needed to reach a multiple of 4 (4 means none). The count must survive across
+    /// `decode` calls, because the padding can be split between reads.
     skip_padding: Option<u8>,
 }
 
@@ -62,15 +65,15 @@ impl DecodeV2 for XzDecoder {
                 }
             }
             if input.unwritten().is_empty() {
-                return Ok(true);
+                // The padding may continue in the next read, so ask for more input instead of
+                // reporting the end of the stream: that would make the caller `reinit` and lose
+                // the count. `finish` checks the count if the input ends here.
+                return Ok(false);
             }
             // If this is non-padding then it cannot start with null bytes, so it must be invalid
             // padding
             if *count != 4 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "stream padding was not a multiple of 4 bytes",
-                ));
+                return Err(invalid_padding());
             }
             self.skip_padding = None;
         }
@@ -85,7 +88,10 @@ impl DecodeV2 for XzDecoder {
     }
 
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> Result<bool> {
-        if self.skip_padding.is_some() {
+        if let Some(count) = self.skip_padding {
+            if count != 4 {
+                return Err(invalid_padding());
+            }
             return Ok(true);
         }
         self.inner.finish(output)
@@ -96,4 +102,11 @@ impl DecodedSize for XzDecoder {
     fn decoded_size(input: &[u8]) -> Result<u64> {
         Xz2Decoder::decoded_size(input)
     }
+}
+
+fn invalid_padding() -> Error {
+    Error::new(
+        ErrorKind::InvalidData,
+        "stream padding was not a multiple of 4 bytes",
+    )
 }
