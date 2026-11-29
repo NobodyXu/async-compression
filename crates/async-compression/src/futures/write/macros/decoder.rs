@@ -67,11 +67,11 @@ macro_rules! decoder {
             /// Sets the capacity of the buffer that holds decompressed data before it is written to
             /// the underlying writer, and returns `self`.
             ///
-            /// The default is currently 8 KiB, but may change in the future. The decoder writes to the underlying writer at most this many bytes
-            /// at a time, so a larger buffer helps writers with a high cost per write call,
-            /// such as file handles whose writes are offloaded to a thread pool. Wrapping the
-            /// underlying writer in a large `futures::io::BufWriter` has a similar effect, at the
-            /// cost of an extra copy.
+            /// The default is currently 8 KiB, but may change in the future. The decoder writes to
+            /// the underlying writer at most this many bytes at a time, so a larger buffer helps
+            /// writers with a high cost per write call, such as file handles whose writes are
+            /// offloaded to a thread pool. Wrapping the underlying writer in a large
+            /// `futures::io::BufWriter` has a similar effect, at the cost of an extra copy.
             ///
             /// Data that is already buffered is kept, and the new capacity is never smaller than
             /// its length.
