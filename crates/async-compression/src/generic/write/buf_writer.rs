@@ -46,6 +46,20 @@ impl BufWriter {
         }
     }
 
+    /// Replaces the buffer with one of capacity `cap`, keeping any data that has not been written
+    /// yet. The new capacity is never smaller than the amount of that data.
+    pub(crate) fn set_capacity(&mut self, cap: usize) {
+        assert!(cap > 0, "buffer capacity must be greater than zero");
+
+        let pending = &self.buf[self.written..self.buffered];
+        let mut buf = vec![0; cap.max(pending.len())].into_boxed_slice();
+        buf[..pending.len()].copy_from_slice(pending);
+
+        self.buffered = pending.len();
+        self.written = 0;
+        self.buf = buf;
+    }
+
     /// Remove the already written data
     fn remove_written(&mut self) {
         self.buf.copy_within(self.written..self.buffered, 0);
@@ -216,6 +230,11 @@ macro_rules! impl_buf_writer {
                 self.project().writer
             }
 
+            /// Replaces the internal buffer with one of capacity `cap`, keeping any buffered data.
+            pub(crate) fn set_capacity(&mut self, cap: usize) {
+                self.inner.set_capacity(cap)
+            }
+
             /// Consumes this `BufWriter`, returning the underlying writer.
             ///
             /// Note that any leftover data in the internal buffer is lost.
@@ -277,7 +296,18 @@ pub(crate) use impl_buf_writer;
 #[cfg(test)]
 mod tests {
     use super::BufWriter;
+    use compression_core::util::PartialBuffer;
     use std::{io, task::Poll};
+
+    fn fill(writer: &mut BufWriter, data: &[u8]) {
+        let mut pending = |_: &[u8]| -> Poll<io::Result<usize>> { Poll::Pending };
+        let Poll::Ready(Ok(mut buffer)) = writer.poll_partial_flush_buf(&mut pending) else {
+            panic!("expected spare space in the buffer");
+        };
+        let mut input = PartialBuffer::new(data);
+        buffer.write_buffer.copy_unwritten_from(&mut input);
+        assert!(input.unwritten().is_empty());
+    }
 
     fn drain(writer: &mut BufWriter, chunk: usize) -> Vec<u8> {
         let mut out = Vec::new();
@@ -288,6 +318,41 @@ mod tests {
         };
         assert!(matches!(writer.flush_buf(&mut write), Poll::Ready(Ok(()))));
         out
+    }
+
+    #[test]
+    fn set_capacity_keeps_buffered_data() {
+        let mut writer = BufWriter::with_capacity(16);
+        fill(&mut writer, b"0123456789");
+
+        // Write part of the buffered data, so that the unwritten data no longer starts at 0.
+        let mut out = Vec::new();
+        let mut write_three = |buf: &[u8]| -> Poll<io::Result<usize>> {
+            if out.is_empty() {
+                out.extend_from_slice(&buf[..3]);
+                Poll::Ready(Ok(3))
+            } else {
+                Poll::Pending
+            }
+        };
+        let _ = writer.poll_partial_flush_buf(&mut write_three);
+        assert_eq!(out, b"012");
+
+        // Shrinking below the buffered length keeps all of it.
+        writer.set_capacity(2);
+        assert_eq!(writer.buf.len(), 7);
+        assert_eq!(drain(&mut writer, 1), b"3456789");
+
+        writer.set_capacity(64);
+        assert_eq!(writer.buf.len(), 64);
+        fill(&mut writer, &[b'x'; 64]);
+        assert_eq!(drain(&mut writer, 5), [b'x'; 64]);
+    }
+
+    #[test]
+    #[should_panic = "buffer capacity must be greater than zero"]
+    fn set_capacity_zero_panics() {
+        BufWriter::new().set_capacity(0);
     }
 
     #[test]

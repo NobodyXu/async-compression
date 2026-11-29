@@ -185,6 +185,11 @@ macro_rules! impl_decoder {
             pub fn into_inner(self) -> W {
                 self.writer.into_inner()
             }
+
+            pub fn with_buffer_capacity(mut self, cap: usize) -> Self {
+                self.writer.set_capacity(cap);
+                self
+            }
         }
 
         impl<W: AsyncWrite, D: DecodeV2> Decoder<W, D> {
