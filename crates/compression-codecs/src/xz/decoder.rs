@@ -73,10 +73,7 @@ impl DecodeV2 for XzDecoder {
             // If this is non-padding then it cannot start with null bytes, so it must be invalid
             // padding
             if *count != 4 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "stream padding was not a multiple of 4 bytes",
-                ));
+                return Err(invalid_padding());
             }
             self.skip_padding = None;
         }
@@ -93,10 +90,7 @@ impl DecodeV2 for XzDecoder {
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> Result<bool> {
         if let Some(count) = self.skip_padding {
             if count != 4 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "stream padding was not a multiple of 4 bytes",
-                ));
+                return Err(invalid_padding());
             }
             return Ok(true);
         }
@@ -108,4 +102,11 @@ impl DecodedSize for XzDecoder {
     fn decoded_size(input: &[u8]) -> Result<u64> {
         Xz2Decoder::decoded_size(input)
     }
+}
+
+fn invalid_padding() -> Error {
+    Error::new(
+        ErrorKind::InvalidData,
+        "stream padding was not a multiple of 4 bytes",
+    )
 }

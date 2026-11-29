@@ -114,6 +114,20 @@ fn bufread_multiple_members_with_padding_one_byte_per_read() {
 #[test]
 #[ntest::timeout(1000)]
 #[cfg(feature = "futures-io")]
+fn bufread_multiple_members_with_invalid_padding_one_byte_per_read() {
+    for padding in [1, 2, 3, 5, 6, 7] {
+        let mut chunks = vec![sync::compress(&[1, 2, 3, 4, 5, 6])];
+        chunks.extend(std::iter::repeat_n(vec![0], padding));
+        chunks.push(sync::compress(&[6, 5, 4, 3, 2, 1]));
+
+        let err = decode_multiple_members(chunks).expect_err(&format!("padding {}", padding));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+}
+
+#[test]
+#[ntest::timeout(1000)]
+#[cfg(feature = "futures-io")]
 fn bufread_multiple_members_with_invalid_padding_split_across_reads() {
     for (padding, split) in [(3, 1), (5, 1), (6, 2), (6, 4), (7, 3)] {
         let err = decode_multiple_members(padding_split_between_streams(padding, split))
@@ -148,5 +162,30 @@ fn bufread_multiple_members_with_padding_at_eof() {
     ] {
         let err = decode(padding.clone()).expect_err(&format!("padding {:?}", padding));
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+}
+
+#[test]
+#[ntest::timeout(1000)]
+#[cfg(feature = "tokio")]
+fn tokio_bufread_multiple_members_with_padding_split_across_reads() {
+    use utils::algos::xz::tokio::{bufread, read};
+
+    for (padding, split) in [(4, 1), (4, 2), (4, 3), (8, 3), (8, 4), (8, 5)] {
+        let mut first = sync::compress(&[1, 2, 3, 4, 5, 6]);
+        first.resize(first.len() + split, 0);
+        let mut second = vec![0; padding - split];
+        second.extend(sync::compress(&[6, 5, 4, 3, 2, 1]));
+        let input = InputStream::from(vec![first, second]);
+
+        let mut decoder = bufread::Decoder::new(bufread::from(&input));
+        decoder.multiple_members(true);
+        assert_eq!(
+            read::to_vec(decoder),
+            &[1, 2, 3, 4, 5, 6, 6, 5, 4, 3, 2, 1][..],
+            "padding {} split at {}",
+            padding,
+            split
+        );
     }
 }
