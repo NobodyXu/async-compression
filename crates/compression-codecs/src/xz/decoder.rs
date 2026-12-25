@@ -42,6 +42,8 @@ impl XzDecoder {
         }
     }
 
+    /// Creates a multi-threaded decoder, see [`Xz2Decoder::parallel`] for the meaning of
+    /// `memlimit`.
     #[cfg(feature = "xz-parallel")]
     pub fn parallel(threads: std::num::NonZeroU32, memlimit: u64) -> Self {
         Self {
@@ -89,6 +91,13 @@ impl DecodeV2 for XzDecoder {
             return Ok(true);
         }
         self.inner.flush(output)
+    }
+
+    fn wait_for_output(&mut self, output: &mut WriteBuffer<'_>) -> Result<()> {
+        if self.skip_padding.is_some() {
+            return Ok(());
+        }
+        self.inner.wait_for_output(output)
     }
 
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> Result<bool> {

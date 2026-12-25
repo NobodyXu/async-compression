@@ -144,6 +144,27 @@ impl Decoder {
             ControlFlow::Continue(())
         }
     }
+
+    /// Call this before returning `Poll::Pending`. The reader only wakes the task for more input,
+    /// so output that background threads are still producing would be stuck in the decoder until
+    /// then.
+    pub fn wait_for_output(
+        &mut self,
+        output: &mut WriteBuffer<'_>,
+        decoder: &mut dyn DecodeV2,
+    ) -> Result<()> {
+        if let State::Decoding = self.state {
+            if let Err(err) = decoder.wait_for_output(output) {
+                if output.written_len() == 0 {
+                    self.state = State::Done;
+                    return Err(err);
+                }
+                self.state = State::Error(AssertUnwindSafe(err));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 macro_rules! impl_decoder {
@@ -212,8 +233,16 @@ macro_rules! impl_decoder {
             loop {
                 let mut input = PartialBuffer::new(match reader.as_mut().poll_fill_buf(cx)? {
                     Poll::Ready(input) => input,
-                    Poll::Pending if output.written().is_empty() => return Poll::Pending,
-                    _ => return Poll::Ready(Ok(())),
+                    Poll::Pending => {
+                        if output.written().is_empty() {
+                            inner.wait_for_output(output, decoder)?;
+                        }
+                        return if output.written().is_empty() {
+                            Poll::Pending
+                        } else {
+                            Poll::Ready(Ok(()))
+                        };
+                    }
                 });
 
                 let control_flow = inner.do_poll_read(output, decoder, &mut input, false);

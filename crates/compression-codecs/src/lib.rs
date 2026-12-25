@@ -236,6 +236,16 @@ pub trait DecodeV2 {
     /// Returns whether the internal buffers are flushed
     fn flush(&mut self, output: &mut WriteBuffer<'_>) -> Result<bool>;
 
+    /// Waits for output that background threads are still producing from the input so far, until
+    /// `output` is full or there is nothing left to wait for.
+    ///
+    /// This is called if there is no more input for now and [`decode`](Self::decode) had nothing to
+    /// write. Decoders without background threads have nothing to do here, as their `decode`
+    /// already writes everything it can.
+    fn wait_for_output(&mut self, _output: &mut WriteBuffer<'_>) -> Result<()> {
+        Ok(())
+    }
+
     /// Returns whether the internal buffers are flushed
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> Result<bool>;
 }
