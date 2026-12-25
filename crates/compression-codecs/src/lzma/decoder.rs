@@ -51,6 +51,10 @@ impl DecodeV2 for LzmaDecoder {
         self.inner.flush(output)
     }
 
+    fn wait_for_output(&mut self, output: &mut WriteBuffer<'_>) -> Result<()> {
+        self.inner.wait_for_output(output)
+    }
+
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> Result<bool> {
         self.inner.finish(output)
     }

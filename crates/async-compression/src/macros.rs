@@ -479,6 +479,23 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
             }
 
             /// Creates a new multi-threaded decoder.
+            ///
+            /// Only the blocks of a file can be decoded in parallel, and only if their headers
+            /// contain their sizes. That is the case for files written by a multi-threaded encoder
+            /// such as `XzEncoder::parallel` or `xz -T4`. Everything else is decoded by a single
+            /// thread.
+            ///
+            /// The compressed data has to arrive faster than one thread can decode it to keep more
+            /// threads busy. When reading a file, use a `BufReader` with a capacity of 256 KiB or
+            /// more rather than the default of 8 KiB. With small reads it can even be slower than
+            /// with a single thread. The task is blocked while it waits for the threads.
+            ///
+            /// Decoding in parallel keeps whole blocks in memory. The decoder uses fewer threads if
+            /// it would need more than 64 MiB per thread otherwise, for example 4 GiB in total for
+            /// 64 threads. That is enough for files compressed with presets up to 6, the default of
+            /// `xz`. Blocks of higher presets are larger, a thread needs up to 448 MiB for preset 9.
+            /// Use [`parallel_with_mem_limit`](Self::parallel_with_mem_limit) to decode them in
+            /// parallel.
             #[cfg(feature = "xz-parallel")]
             pub fn parallel(read: $inner, threads: std::num::NonZeroU32) -> Self {
                 use std::convert::TryInto;
@@ -493,9 +510,14 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
 
             /// Creates a new multi-threaded decoder with the specified limit of memory.
             ///
+            /// The limit is for all threads together. The decoder uses fewer threads if it would
+            /// need more memory otherwise. A limit of [`usize::MAX`] or more is no limit, the
+            /// number of threads is then chosen as by [`parallel`](Self::parallel).
+            ///
             /// # Errors
             ///
-            /// An IO error may be returned during decoding if the specified limit is too small.
+            /// An IO error may be returned during decoding if the specified limit is too small even
+            /// for a single thread.
             #[cfg(feature = "xz-parallel")]
             pub fn parallel_with_mem_limit(read: $inner, threads: std::num::NonZeroU32, memlimit: u64) -> Self {
                 Self {

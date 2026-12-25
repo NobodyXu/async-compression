@@ -57,6 +57,23 @@ fn write_decoder_flush_writes_all_decoded_data() {
     });
 }
 
+/// Truncated (or empty) input used to be reported as `OutOfMemory`.
+#[test]
+#[ntest::timeout(1000)]
+#[cfg(feature = "futures-io")]
+fn bufread_truncated_is_unexpected_eof() {
+    let compressed = sync::compress(&[7; 1000]);
+
+    for len in 0..compressed.len() {
+        let input = InputStream::from(vec![compressed[..len].to_vec()]);
+        let mut decoder = bufread::Decoder::new(bufread::from(&input));
+
+        let mut output = Vec::new();
+        let err = block_on(decoder.read_to_end(&mut output)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "len {len}");
+    }
+}
+
 #[test]
 #[ntest::timeout(1000)]
 #[cfg(feature = "futures-io")]
@@ -159,5 +176,174 @@ fn bufread_trailing_padding() {
             let result = decode_members(chunks);
             assert_eq!(result.is_ok(), padding % 4 == 0, "{padding}: {result:?}");
         }
+    }
+}
+
+#[cfg(all(feature = "xz-parallel", feature = "tokio"))]
+mod parallel_decoder {
+    use async_compression::{
+        tokio::{bufread::XzDecoder, write::XzEncoder},
+        Level,
+    };
+    use bytes::Bytes;
+    use futures::{
+        poll,
+        stream::{self, StreamExt as _},
+    };
+    use std::{
+        io::{ErrorKind, Result},
+        num::NonZeroU32,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, ReadBuf};
+    use tokio_util::io::StreamReader;
+
+    const THREADS: NonZeroU32 = NonZeroU32::new(4).unwrap();
+
+    fn data() -> Vec<u8> {
+        (0..400_000u32)
+            .flat_map(|i| i.wrapping_mul(0x9e37_79b9).to_le_bytes()[2..].to_vec())
+            .chain(std::iter::repeat_n(7, 3_000_000))
+            .collect()
+    }
+
+    /// Returns the flushed blocks and the end of the stream.
+    async fn compress(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut encoder = XzEncoder::parallel(Vec::new(), Level::Fastest, THREADS);
+        encoder.write_all(data).await.unwrap();
+        encoder.flush().await.unwrap();
+        let blocks = encoder.get_ref().len();
+        encoder.shutdown().await.unwrap();
+        let mut compressed = encoder.into_inner();
+        let end = compressed.split_off(blocks);
+        (compressed, end)
+    }
+
+    struct FailingReader;
+
+    impl AsyncRead for FailingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<Result<()>> {
+            Poll::Ready(Err(ErrorKind::ConnectionReset.into()))
+        }
+    }
+
+    /// A reader that is pending forever after it returned `input`.
+    fn pending_after(input: &[u8]) -> impl AsyncBufRead + Unpin {
+        let chunks: Vec<_> = input
+            .chunks(8192)
+            .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+            .collect();
+        StreamReader::new(stream::iter(chunks).chain(stream::pending::<Result<Bytes>>()))
+    }
+
+    /// A connection that breaks must not take the blocks with it that are still being decoded.
+    #[test]
+    #[ntest::timeout(60000)]
+    fn returns_all_decoded_data_before_reader_error() {
+        crate::utils::block_on(async {
+            let data = data();
+            let (blocks, _) = compress(&data).await;
+
+            // In the middle of a block and after the last one.
+            for len in [blocks.len() / 2, blocks.len()] {
+                let input = &blocks[..len];
+                let mut expected = Vec::new();
+                let mut decoder = XzDecoder::new(input);
+                decoder.read_to_end(&mut expected).await.unwrap_err();
+
+                for size in [8192, 1 << 20] {
+                    let reader = || tokio::io::BufReader::new(input.chain(FailingReader));
+                    for mut decoder in [
+                        XzDecoder::new(reader()),
+                        XzDecoder::parallel(reader(), THREADS),
+                    ] {
+                        let mut buf = vec![0; size];
+                        let mut output = Vec::new();
+                        let err = loop {
+                            match decoder.read(&mut buf).await {
+                                Ok(read) => {
+                                    assert_ne!(read, 0);
+                                    output.extend_from_slice(&buf[..read]);
+                                }
+                                Err(err) => break err,
+                            }
+                        };
+                        assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+                        assert_eq!(output.len(), expected.len(), "reads of {size} bytes");
+                        assert!(output == expected);
+                    }
+                }
+            }
+        });
+    }
+
+    /// The reader only wakes the task for more input, so everything decoded in the background has
+    /// to be returned before `Poll::Pending`.
+    #[test]
+    #[ntest::timeout(60000)]
+    fn returns_all_decoded_data_before_pending() {
+        crate::utils::block_on(async {
+            let data = data();
+            let (blocks, _) = compress(&data).await;
+
+            for size in [8192, 1 << 20] {
+                let mut decoder = XzDecoder::parallel(pending_after(&blocks), THREADS);
+                let mut buf = vec![0; size];
+                let mut output = Vec::new();
+                while let Poll::Ready(read) = poll!(Box::pin(decoder.read(&mut buf))) {
+                    output.extend_from_slice(&buf[..read.unwrap()]);
+                }
+                assert_eq!(output.len(), data.len(), "reads of {size} bytes");
+                assert!(output == data);
+            }
+        });
+    }
+
+    #[test]
+    #[ntest::timeout(60000)]
+    fn reports_corrupt_and_truncated_data() {
+        crate::utils::block_on(async {
+            let data = data();
+            let (blocks, end) = compress(&data).await;
+
+            let mut corrupt = blocks.clone();
+            corrupt[blocks.len() / 2] ^= 0xff;
+            let truncated = &blocks[..blocks.len() / 2];
+
+            for (input, kind) in [
+                (&[&corrupt[..], &end].concat()[..], ErrorKind::InvalidData),
+                (truncated, ErrorKind::UnexpectedEof),
+            ] {
+                let mut single = Vec::new();
+                let err = XzDecoder::new(input).read_to_end(&mut single).await;
+                assert_eq!(err.unwrap_err().kind(), kind);
+
+                let mut output = Vec::new();
+                let mut decoder = XzDecoder::parallel(input, THREADS);
+                let err = decoder.read_to_end(&mut output).await;
+                assert_eq!(err.unwrap_err().kind(), kind);
+                assert!(data.starts_with(&output));
+                if kind == ErrorKind::UnexpectedEof {
+                    assert_eq!(output.len(), single.len());
+                }
+            }
+
+            // The error must not get lost if there is no more input for now either.
+            let mut decoder = XzDecoder::parallel(pending_after(&corrupt), THREADS);
+            let mut buf = vec![0; 8192];
+            let err = loop {
+                match poll!(Box::pin(decoder.read(&mut buf))) {
+                    Poll::Ready(Ok(read)) => assert_ne!(read, 0),
+                    Poll::Ready(Err(err)) => break err,
+                    Poll::Pending => panic!("pending without an error"),
+                }
+            };
+            assert_eq!(err.kind(), ErrorKind::InvalidData);
+        });
     }
 }
