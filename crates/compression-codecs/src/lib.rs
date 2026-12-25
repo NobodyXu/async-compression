@@ -227,6 +227,9 @@ pub trait DecodeV2 {
     fn reinit(&mut self) -> Result<()>;
 
     /// Returns whether the end of the stream has been read
+    ///
+    /// Without input this may write nothing even if there is output left over from earlier input.
+    /// Use [`flush`](Self::flush) to get all of it.
     fn decode(
         &mut self,
         input: &mut PartialBuffer<&[u8]>,

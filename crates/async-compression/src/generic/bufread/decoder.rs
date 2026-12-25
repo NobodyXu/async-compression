@@ -17,6 +17,8 @@ enum State {
 pub struct Decoder {
     state: State,
     multiple_members: bool,
+    /// An error of the reader, kept until everything decoded so far has been returned.
+    pub reader_error: Option<AssertUnwindSafe<std::io::Error>>,
 }
 
 impl Default for Decoder {
@@ -24,6 +26,7 @@ impl Default for Decoder {
         Self {
             state: State::Decoding,
             multiple_members: false,
+            reader_error: None,
         }
     }
 }
@@ -145,9 +148,9 @@ impl Decoder {
         }
     }
 
-    /// Call this before returning `Poll::Pending`. The reader only wakes the task for more input,
-    /// so output that background threads are still producing would be stuck in the decoder until
-    /// then.
+    /// Call this before returning `Poll::Pending` or an error of the reader. The reader only wakes
+    /// the task for more input, so output that background threads are still producing would be
+    /// stuck in the decoder until then, or lost after an error.
     pub fn wait_for_output(
         &mut self,
         output: &mut WriteBuffer<'_>,
@@ -171,7 +174,7 @@ macro_rules! impl_decoder {
     () => {
         use crate::generic::bufread::Decoder as GenericDecoder;
 
-        use std::{ops::ControlFlow, task::ready};
+        use std::{ops::ControlFlow, panic::AssertUnwindSafe, task::ready};
 
         use pin_project_lite::pin_project;
 
@@ -231,17 +234,25 @@ macro_rules! impl_decoder {
             }
 
             loop {
-                let mut input = PartialBuffer::new(match reader.as_mut().poll_fill_buf(cx)? {
-                    Poll::Ready(input) => input,
-                    Poll::Pending => {
+                let polled = match inner.reader_error.take() {
+                    Some(err) => Poll::Ready(Err(err.0)),
+                    None => reader.as_mut().poll_fill_buf(cx),
+                };
+                let mut input = PartialBuffer::new(match polled {
+                    Poll::Ready(Ok(input)) => input,
+                    // There is no more input, at least for now, so return everything decoded from
+                    // the input so far first.
+                    no_input => {
                         if output.written().is_empty() {
                             inner.wait_for_output(output, decoder)?;
                         }
-                        return if output.written().is_empty() {
-                            Poll::Pending
-                        } else {
-                            Poll::Ready(Ok(()))
-                        };
+                        if output.written().is_empty() {
+                            return no_input.map_ok(|_| ());
+                        }
+                        if let Poll::Ready(Err(err)) = no_input {
+                            inner.reader_error = Some(AssertUnwindSafe(err));
+                        }
+                        return Poll::Ready(Ok(()));
                     }
                 });
 

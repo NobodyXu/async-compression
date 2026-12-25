@@ -487,14 +487,14 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
             ///
             /// The compressed data has to arrive faster than one thread can decode it to keep more
             /// threads busy. When reading a file, use a `BufReader` with a capacity of 256 KiB or
-            /// more rather than the default of 8 KiB. The task is blocked while it waits for the
-            /// threads.
+            /// more rather than the default of 8 KiB. With small reads it can even be slower than
+            /// with a single thread. The task is blocked while it waits for the threads.
             ///
             /// Decoding in parallel keeps whole blocks in memory. The decoder uses fewer threads if
-            /// it would need more than 64 MiB per thread otherwise. That is enough for files
-            /// compressed with presets up to 6, the default of `xz`. Blocks of higher presets are
-            /// larger, a thread needs up to 448 MiB for preset 9. Use
-            /// [`parallel_with_mem_limit`](Self::parallel_with_mem_limit) to decode them in
+            /// it would need more than 64 MiB per thread otherwise, for example 4 GiB in total for
+            /// 64 threads. That is enough for files compressed with presets up to 6, the default of
+            /// `xz`. Blocks of higher presets are larger, a thread needs up to 448 MiB for preset 9.
+            /// Use [`parallel_with_mem_limit`](Self::parallel_with_mem_limit) to decode them in
             /// parallel.
             #[cfg(feature = "xz-parallel")]
             pub fn parallel(read: $inner, threads: std::num::NonZeroU32) -> Self {

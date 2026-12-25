@@ -60,19 +60,25 @@ impl Xz2Decoder {
     ///
     /// A `mem_limit` of [`usize::MAX`] or more means that decoding never fails because of the
     /// limit. As the blocks could then use up all memory, the number of threads is still chosen to
-    /// stay within 64 MiB per thread. To set the two limits separately, create the decoder from
+    /// stay within 64 MiB per thread. On 32-bit targets it is always chosen to stay within 1 GiB.
+    /// To set the two limits separately, create the decoder from
     /// [`LzmaDecoderParams::MultiThread`].
     #[cfg(feature = "xz-parallel")]
     pub fn parallel(threads: std::num::NonZeroU32, mem_limit: u64) -> Self {
         use crate::lzma::params::MtStreamBuilder;
 
-        let mem_limit_threading = if mem_limit >= usize::MAX as u64 {
-            // Failing to allocate memory is an error, it doesn't make liblzma use fewer threads, so
-            // don't use up the address space of 32-bit targets.
-            (DEFAULT_MEM_LIMIT_PER_THREAD * u64::from(threads.get())).min(usize::MAX as u64 / 4)
+        let mem_limit_threading = if threads.get() == 1 {
+            // A worker thread would only need more memory to keep whole blocks, without being
+            // faster.
+            0
+        } else if mem_limit >= usize::MAX as u64 {
+            DEFAULT_MEM_LIMIT_PER_THREAD * u64::from(threads.get())
         } else {
             mem_limit
         };
+        // Failing to allocate memory is an error, it doesn't make liblzma use fewer threads, so
+        // don't use up the address space of 32-bit targets.
+        let mem_limit_threading = mem_limit_threading.min(usize::MAX as u64 / 4);
 
         let mut builder = MtStreamBuilder::default();
 
@@ -185,7 +191,10 @@ impl DecodedSize for Xz2Decoder {
 
 #[cfg(test)]
 mod tests {
-    use std::{convert::TryFrom, io};
+    use std::{
+        convert::{TryFrom, TryInto},
+        io,
+    };
 
     use compression_core::{
         util::{PartialBuffer, WriteBuffer},
@@ -298,23 +307,26 @@ mod tests {
         let block = &[7; 500_000][..];
         let compressed = compress_parallel(&[block; 4]);
 
-        for (mem_limit, parallel) in [
-            (u64::MAX, true),
-            (usize::MAX as u64, true),
-            (64 << 20, true),
+        for (threads, mem_limit, parallel) in [
+            (4, u64::MAX, true),
+            (4, usize::MAX as u64, true),
+            (4, 64 << 20, true),
             // Enough for the dictionary, but not for a whole block as well.
-            (512 << 10, false),
+            (4, 512 << 10, false),
+            // Keeping whole blocks for a single thread would only waste memory.
+            (1, u64::MAX, false),
+            (1, 64 << 20, false),
         ] {
-            let mut decoder = Xz2Decoder::parallel(THREADS, mem_limit);
+            let mut decoder = Xz2Decoder::parallel(threads.try_into().unwrap(), mem_limit);
             let mut input = PartialBuffer::new(&compressed[..]);
             for _ in 0..10 {
                 let mut output = WriteBuffer::new_initialized(&mut []);
                 assert!(!decoder.decode(&mut input, &mut output).unwrap());
             }
             assert_eq!(
-                input.written().len() > compressed.len() / 2,
+                input.written().len() > compressed.len() / 3,
                 parallel,
-                "read {} of {} bytes with a limit of {mem_limit}",
+                "{threads} threads read {} of {} bytes with a limit of {mem_limit}",
                 input.written().len(),
                 compressed.len(),
             );

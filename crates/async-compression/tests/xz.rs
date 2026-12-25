@@ -193,9 +193,10 @@ mod parallel_decoder {
     use std::{
         io::{ErrorKind, Result},
         num::NonZeroU32,
-        task::Poll,
+        pin::Pin,
+        task::{Context, Poll},
     };
-    use tokio::io::{AsyncBufRead, AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, ReadBuf};
     use tokio_util::io::StreamReader;
 
     const THREADS: NonZeroU32 = NonZeroU32::new(4).unwrap();
@@ -219,6 +220,18 @@ mod parallel_decoder {
         (compressed, end)
     }
 
+    struct FailingReader;
+
+    impl AsyncRead for FailingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<Result<()>> {
+            Poll::Ready(Err(ErrorKind::ConnectionReset.into()))
+        }
+    }
+
     /// A reader that is pending forever after it returned `input`.
     fn pending_after(input: &[u8]) -> impl AsyncBufRead + Unpin {
         let chunks: Vec<_> = input
@@ -226,6 +239,47 @@ mod parallel_decoder {
             .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
             .collect();
         StreamReader::new(stream::iter(chunks).chain(stream::pending::<Result<Bytes>>()))
+    }
+
+    /// A connection that breaks must not take the blocks with it that are still being decoded.
+    #[test]
+    #[ntest::timeout(60000)]
+    fn returns_all_decoded_data_before_reader_error() {
+        crate::utils::block_on(async {
+            let data = data();
+            let (blocks, _) = compress(&data).await;
+
+            // In the middle of a block and after the last one.
+            for len in [blocks.len() / 2, blocks.len()] {
+                let input = &blocks[..len];
+                let mut expected = Vec::new();
+                let mut decoder = XzDecoder::new(input);
+                decoder.read_to_end(&mut expected).await.unwrap_err();
+
+                for size in [8192, 1 << 20] {
+                    let reader = || tokio::io::BufReader::new(input.chain(FailingReader));
+                    for mut decoder in [
+                        XzDecoder::new(reader()),
+                        XzDecoder::parallel(reader(), THREADS),
+                    ] {
+                        let mut buf = vec![0; size];
+                        let mut output = Vec::new();
+                        let err = loop {
+                            match decoder.read(&mut buf).await {
+                                Ok(read) => {
+                                    assert_ne!(read, 0);
+                                    output.extend_from_slice(&buf[..read]);
+                                }
+                                Err(err) => break err,
+                            }
+                        };
+                        assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+                        assert_eq!(output.len(), expected.len(), "reads of {size} bytes");
+                        assert!(output == expected);
+                    }
+                }
+            }
+        });
     }
 
     /// The reader only wakes the task for more input, so everything decoded in the background has
