@@ -191,10 +191,7 @@ impl DecodedSize for Xz2Decoder {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        convert::{TryFrom, TryInto},
-        io,
-    };
+    use std::{convert::TryFrom, io};
 
     use compression_core::{
         util::{PartialBuffer, WriteBuffer},
@@ -307,17 +304,18 @@ mod tests {
         let block = &[7; 500_000][..];
         let compressed = compress_parallel(&[block; 4]);
 
+        const ONE: std::num::NonZeroU32 = std::num::NonZeroU32::new(1).unwrap();
         for (threads, mem_limit, parallel) in [
-            (4, u64::MAX, true),
-            (4, usize::MAX as u64, true),
-            (4, 64 << 20, true),
+            (THREADS, u64::MAX, true),
+            (THREADS, usize::MAX as u64, true),
+            (THREADS, 64 << 20, true),
             // Enough for the dictionary, but not for a whole block as well.
-            (4, 512 << 10, false),
+            (THREADS, 512 << 10, false),
             // Keeping whole blocks for a single thread would only waste memory.
-            (1, u64::MAX, false),
-            (1, 64 << 20, false),
+            (ONE, u64::MAX, false),
+            (ONE, 64 << 20, false),
         ] {
-            let mut decoder = Xz2Decoder::parallel(threads.try_into().unwrap(), mem_limit);
+            let mut decoder = Xz2Decoder::parallel(threads, mem_limit);
             let mut input = PartialBuffer::new(&compressed[..]);
             for _ in 0..10 {
                 let mut output = WriteBuffer::new_initialized(&mut []);
