@@ -6,7 +6,8 @@ use std::{io::Result, ops::ControlFlow, panic::AssertUnwindSafe};
 
 #[derive(Debug)]
 enum State {
-    Encoding(usize),
+    /// Whether anything was encoded since the last flush.
+    Encoding(bool),
     Flushing,
     Finishing,
     Done,
@@ -21,12 +22,17 @@ pub struct Encoder {
 impl Default for Encoder {
     fn default() -> Self {
         Self {
-            state: State::Encoding(0),
+            state: State::Encoding(false),
         }
     }
 }
 
 impl Encoder {
+    /// Whether a flush, the finish or an error has to be completed before polling for more data.
+    pub fn has_unfinished_work(&self) -> bool {
+        !matches!(self.state, State::Encoding(_))
+    }
+
     /// `input` - should be `None` if `Poll::Pending`.
     pub fn do_poll_read(
         &mut self,
@@ -36,17 +42,15 @@ impl Encoder {
     ) -> ControlFlow<Result<()>> {
         loop {
             self.state = match &mut self.state {
-                State::Encoding(read) => match input.as_mut() {
+                State::Encoding(needs_flush) => match input.as_mut() {
                     None => {
-                        if *read == 0 {
-                            if output.written().is_empty() {
-                                // Poll for more data
-                                break;
-                            } else {
-                                return ControlFlow::Break(Ok(()));
-                            }
-                        } else {
+                        if *needs_flush {
                             State::Flushing
+                        } else if output.written().is_empty() {
+                            // Poll for more data
+                            break;
+                        } else {
+                            return ControlFlow::Break(Ok(()));
                         }
                     }
                     Some(input) => {
@@ -62,7 +66,7 @@ impl Encoder {
                                 }
                             }
 
-                            *read += input.written().len();
+                            *needs_flush |= !input.written().is_empty();
 
                             // Poll for more data
                             break;
@@ -72,7 +76,7 @@ impl Encoder {
 
                 State::Flushing => match encoder.flush(output) {
                     Ok(true) => {
-                        self.state = State::Encoding(0);
+                        self.state = State::Encoding(false);
 
                         // Poll for more data
                         break;
@@ -185,8 +189,12 @@ macro_rules! impl_encoder {
             cx: &mut Context<'_>,
             output: &mut WriteBuffer<'_>,
         ) -> Poll<Result<()>> {
-            if let ControlFlow::Break(res) = inner.do_poll_read(output, encoder, None) {
-                return Poll::Ready(res);
+            // While encoding, `None` would start a flush, which is only wanted once the reader is
+            // pending.
+            if inner.has_unfinished_work() {
+                if let ControlFlow::Break(res) = inner.do_poll_read(output, encoder, None) {
+                    return Poll::Ready(res);
+                }
             }
 
             loop {
