@@ -1,10 +1,10 @@
 use crate::{
     lzma::params::LzmaDecoderParams,
-    xz2::{process, process_stream},
+    xz2::{is_stream_end, process},
     DecodeV2, DecodedSize,
 };
 use compression_core::util::{PartialBuffer, WriteBuffer};
-use liblzma::stream::{Action, Status, Stream};
+use liblzma::stream::{Action, Error, Status, Stream};
 use std::{
     convert::TryFrom,
     fmt,
@@ -15,6 +15,9 @@ use std::{
 pub struct Xz2Decoder {
     stream: Stream,
     params: LzmaDecoderParams,
+    /// liblzma returns an error only once, later calls fail with [`Error::Program`]. A thread can
+    /// fail in a call without input, whose error is ignored, so keep it to return it again.
+    error: Option<Error>,
 }
 
 impl fmt::Debug for Xz2Decoder {
@@ -28,7 +31,11 @@ impl TryFrom<LzmaDecoderParams> for Xz2Decoder {
 
     fn try_from(params: LzmaDecoderParams) -> Result<Self, Self::Error> {
         let stream = Stream::try_from(&params)?;
-        Ok(Self { stream, params })
+        Ok(Self {
+            stream,
+            params,
+            error: None,
+        })
     }
 }
 
@@ -56,6 +63,58 @@ impl Xz2Decoder {
 
         Self::try_from(params).unwrap()
     }
+
+    /// Creates a decoder that decodes blocks in parallel, as long as that takes at most
+    /// `threading_mem_limit` bytes of memory. [`parallel`](Self::parallel) doesn't set this limit,
+    /// so it only uses one thread.
+    ///
+    /// With a lower limit fewer threads are used. It never makes decoding fail, a single thread may
+    /// use more. On 32-bit targets the limit is at most 1 GiB.
+    ///
+    /// After [`decode`](DecodeV2::decode) used all input there can be output left, which
+    /// [`flush`](DecodeV2::flush) returns. Both can block to wait for the threads.
+    #[cfg(feature = "xz-parallel")]
+    pub fn parallel_with_threading_mem_limit(
+        threads: std::num::NonZeroU32,
+        threading_mem_limit: u64,
+    ) -> Self {
+        use crate::lzma::params::MtStreamBuilder;
+
+        let threading_mem_limit = if threads.get() == 1 {
+            // A worker thread would only keep whole blocks in memory without being faster.
+            0
+        } else {
+            // Failing to allocate memory is an error, it doesn't make liblzma use fewer threads, so
+            // don't use up the address space of 32-bit targets.
+            threading_mem_limit.min(usize::MAX as u64 / 4)
+        };
+
+        let mut builder = MtStreamBuilder::default();
+
+        builder
+            .threads(threads)
+            .timeout_ms(300)
+            .mem_limit_stop(u64::MAX)
+            .mem_limit_threading(threading_mem_limit);
+
+        let params = LzmaDecoderParams::MultiThread { builder };
+
+        Self::try_from(params).unwrap()
+    }
+
+    fn process(
+        &mut self,
+        input: &mut PartialBuffer<&[u8]>,
+        output: &mut WriteBuffer<'_>,
+        action: Action,
+    ) -> Result<Status, Error> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        let result = process(&mut self.stream, input, output, action);
+        self.error = result.err();
+        result
+    }
 }
 
 impl DecodeV2 for Xz2Decoder {
@@ -69,7 +128,7 @@ impl DecodeV2 for Xz2Decoder {
         input: &mut PartialBuffer<&[u8]>,
         output: &mut WriteBuffer<'_>,
     ) -> io::Result<bool> {
-        process_stream(&mut self.stream, input, output, Action::Run)
+        is_stream_end(self.process(input, output, Action::Run)?)
     }
 
     fn flush(&mut self, output: &mut WriteBuffer<'_>) -> io::Result<bool> {
@@ -78,12 +137,7 @@ impl DecodeV2 for Xz2Decoder {
         while !output.has_no_spare_space() {
             // Without input and without anything left to write this returns `Status::MemNeeded`
             // (`LZMA_BUF_ERROR`), which is not fatal: decoding can go on with more input.
-            let status = process(
-                &mut self.stream,
-                &mut PartialBuffer::new(&[]),
-                output,
-                Action::Run,
-            )?;
+            let status = self.process(&mut PartialBuffer::new(&[]), output, Action::Run)?;
             if let Status::MemNeeded | Status::StreamEnd = status {
                 return Ok(true);
             }
@@ -93,12 +147,15 @@ impl DecodeV2 for Xz2Decoder {
     }
 
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> io::Result<bool> {
-        match process(
-            &mut self.stream,
-            &mut PartialBuffer::new(&[]),
-            output,
-            Action::Finish,
-        )? {
+        let before = output.written_len();
+        let mut status = Status::Ok;
+        // A multi-threaded decoder also returns without output after a timeout. Callers take that
+        // for a truncated stream, so try again.
+        while status == Status::Ok && output.written_len() == before && !output.has_no_spare_space()
+        {
+            status = self.process(&mut PartialBuffer::new(&[]), output, Action::Finish)?;
+        }
+        match status {
             // `LZMA_BUF_ERROR`, but the decoder may only be waiting for more output space.
             Status::MemNeeded if output.has_no_spare_space() => Ok(false),
             // `LZMA_BUF_ERROR`, the decoder waits for more input. It is returned right away if the
@@ -203,6 +260,52 @@ mod tests {
                 }
             };
             assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        }
+    }
+
+    /// Without output space a single thread can't get past the first block, so this shows whether
+    /// the blocks are handed to threads.
+    #[cfg(feature = "xz-parallel")]
+    #[test]
+    fn parallel_uses_threads_within_mem_limit() {
+        const THREADS: std::num::NonZeroU32 = std::num::NonZeroU32::new(4).unwrap();
+
+        let block = &[7; 500_000][..];
+        let mut encoder = Xz2Encoder::xz_parallel(Level::Fastest, THREADS);
+        let mut buf = [0; 10_000];
+        let mut output = WriteBuffer::new_initialized(&mut buf);
+        for _ in 0..4 {
+            let mut input = PartialBuffer::new(block);
+            while !input.unwritten().is_empty() {
+                encoder.encode(&mut input, &mut output).unwrap();
+            }
+            while !encoder.flush(&mut output).unwrap() {}
+        }
+        while !encoder.finish(&mut output).unwrap() {}
+        let compressed = output.written();
+
+        const ONE: std::num::NonZeroU32 = std::num::NonZeroU32::new(1).unwrap();
+        let with_limit = Xz2Decoder::parallel_with_threading_mem_limit;
+        for (mut decoder, parallel) in [
+            (Xz2Decoder::parallel(THREADS, u64::MAX), false),
+            (with_limit(THREADS, u64::MAX), true),
+            (with_limit(THREADS, 64 << 20), true),
+            // Enough for the dictionary, but not for a whole block as well.
+            (with_limit(THREADS, 512 << 10), false),
+            (with_limit(THREADS, 0), false),
+            (with_limit(ONE, 64 << 20), false),
+        ] {
+            let mut input = PartialBuffer::new(compressed);
+            for _ in 0..10 {
+                let mut output = WriteBuffer::new_initialized(&mut []);
+                assert!(!decoder.decode(&mut input, &mut output).unwrap());
+            }
+            assert_eq!(input.written().len() > compressed.len() / 3, parallel);
+
+            let mut buf = vec![0; 5 * block.len()];
+            let mut output = WriteBuffer::new_initialized(&mut buf);
+            while !decoder.decode(&mut input, &mut output).unwrap() {}
+            assert!(output.written() == [block; 4].concat());
         }
     }
 

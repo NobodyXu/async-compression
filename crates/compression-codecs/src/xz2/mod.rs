@@ -10,7 +10,7 @@ pub enum Xz2FileFormat {
 pub use self::{decoder::Xz2Decoder, encoder::Xz2Encoder};
 
 use compression_core::util::{PartialBuffer, WriteBuffer};
-use liblzma::stream::{Action, Status, Stream};
+use liblzma::stream::{Action, Error, Status, Stream};
 use std::io;
 
 fn process(
@@ -18,7 +18,7 @@ fn process(
     input: &mut PartialBuffer<&[u8]>,
     output: &mut WriteBuffer<'_>,
     action: Action,
-) -> io::Result<Status> {
+) -> Result<Status, Error> {
     let previous_in = stream.total_in() as usize;
     let previous_out = stream.total_out() as usize;
 
@@ -40,7 +40,12 @@ fn process_stream(
     output: &mut WriteBuffer<'_>,
     action: Action,
 ) -> io::Result<bool> {
-    match process(stream, input, output, action)? {
+    is_stream_end(process(stream, input, output, action)?)
+}
+
+/// Return `Ok(true)` if stream ends.
+fn is_stream_end(status: Status) -> io::Result<bool> {
+    match status {
         Status::Ok => Ok(false),
         Status::StreamEnd => Ok(true),
         Status::GetCheck => Err(io::Error::other("Unexpected lzma integrity check")),

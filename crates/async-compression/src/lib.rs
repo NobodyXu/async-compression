@@ -184,6 +184,8 @@
 //! ## Multi-thread support
 //! The `xz` compression algorithm supports multi-threaded compression and decompression.
 //! Enable the `xz-parallel` feature to enable multi-threading support.
+//! Decompression only uses several threads if it is given memory for them, with
+//! `XzDecoder::parallel_with_threading_mem_limit`.
 //!
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
