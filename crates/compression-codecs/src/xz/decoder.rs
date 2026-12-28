@@ -42,7 +42,13 @@ impl XzDecoder {
         }
     }
 
+    /// Creates a new decoder, which uses a single thread despite its name.
     #[cfg(feature = "xz-parallel")]
+    #[deprecated(
+        since = "0.4.51",
+        note = "this has always decoded with a single thread, use `with_memlimit` instead"
+    )]
+    #[allow(deprecated)]
     pub fn parallel(threads: std::num::NonZeroU32, memlimit: u64) -> Self {
         Self {
             inner: Xz2Decoder::parallel(threads, memlimit),

@@ -328,6 +328,7 @@ macro_rules! io_algo_parallel {
                     super::read::to_vec(Encoder::parallel(input, Level::Fastest, THREADS))
                 }
 
+                #[allow(deprecated)]
                 pub fn decompress(input: impl AsyncBufRead) -> Vec<u8> {
                     pin_mut!(input);
                     super::read::to_vec(Decoder::parallel(input, THREADS))
@@ -364,6 +365,7 @@ macro_rules! io_algo_parallel {
                     )
                 }
 
+                #[allow(deprecated)]
                 pub fn decompress(input: &[Vec<u8>], limit: usize) -> Vec<u8> {
                     to_vec(
                         input,

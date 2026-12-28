@@ -41,7 +41,12 @@ impl Xz2Decoder {
         Self::try_from(params).unwrap()
     }
 
+    /// Creates a new decoder for the `.xz` format, which uses a single thread despite its name.
     #[cfg(feature = "xz-parallel")]
+    #[deprecated(
+        since = "0.4.51",
+        note = "this has always decoded with a single thread, use `new` instead"
+    )]
     pub fn parallel(threads: std::num::NonZeroU32, mem_limit: u64) -> Self {
         use crate::lzma::params::MtStreamBuilder;
 

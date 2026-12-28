@@ -478,8 +478,13 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
                 }
             }
 
-            /// Creates a new multi-threaded decoder.
+            /// Creates a new decoder, which uses a single thread despite its name.
             #[cfg(feature = "xz-parallel")]
+            #[deprecated(
+                since = "0.4.56",
+                note = "this has always decoded with a single thread, use `new` instead"
+            )]
+            #[allow(deprecated)]
             pub fn parallel(read: $inner, threads: std::num::NonZeroU32) -> Self {
                 use std::convert::TryInto;
 
@@ -491,12 +496,18 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
                 }
             }
 
-            /// Creates a new multi-threaded decoder with the specified limit of memory.
+            /// Creates a new decoder with the specified limit of memory, which uses a single thread
+            /// despite its name.
             ///
             /// # Errors
             ///
             /// An IO error may be returned during decoding if the specified limit is too small.
             #[cfg(feature = "xz-parallel")]
+            #[deprecated(
+                since = "0.4.56",
+                note = "this has always decoded with a single thread, use `with_mem_limit` instead"
+            )]
+            #[allow(deprecated)]
             pub fn parallel_with_mem_limit(read: $inner, threads: std::num::NonZeroU32, memlimit: u64) -> Self {
                 Self {
                     inner: crate::$($mod::)+generic::Decoder::new(
