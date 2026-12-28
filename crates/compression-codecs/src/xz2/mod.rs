@@ -13,6 +13,12 @@ use compression_core::util::{PartialBuffer, WriteBuffer};
 use liblzma::stream::{Action, Error, Status, Stream};
 use std::io;
 
+/// How much output [`process`] asks for if there is no input.
+///
+/// A multi-threaded decoder waits until all the output space is used. With a lot of space its threads
+/// would run out of input before the caller can provide more.
+const MAX_OUTPUT_WITHOUT_INPUT: usize = 64 * 1024;
+
 fn process(
     stream: &mut Stream,
     input: &mut PartialBuffer<&[u8]>,
@@ -23,8 +29,12 @@ fn process(
     let previous_out = stream.total_out() as usize;
 
     // Safety: We **trust** liblzma to not write uninitialized bytes into the buffer
-    let status =
-        stream.process_uninit(input.unwritten(), unsafe { output.unwritten_mut() }, action)?;
+    let mut unwritten = unsafe { output.unwritten_mut() };
+    if matches!(action, Action::Run) && input.unwritten().is_empty() {
+        let len = unwritten.len().min(MAX_OUTPUT_WITHOUT_INPUT);
+        unwritten = &mut unwritten[..len];
+    }
+    let status = stream.process_uninit(input.unwritten(), unwritten, action)?;
 
     input.advance(stream.total_in() as usize - previous_in);
     // Safety: We **trust** liblzma to write bytes into the buffer properly

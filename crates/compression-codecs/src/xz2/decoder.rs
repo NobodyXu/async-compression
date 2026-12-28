@@ -133,8 +133,9 @@ impl DecodeV2 for Xz2Decoder {
 
     fn flush(&mut self, output: &mut WriteBuffer<'_>) -> io::Result<bool> {
         // The input can be used up while there is still decoded data that did not fit into the
-        // last output buffer.
-        while !output.has_no_spare_space() {
+        // last output buffer. Return after some output, so that the caller can check for more input.
+        let before = output.written_len();
+        while output.written_len() == before && !output.has_no_spare_space() {
             // Without input and without anything left to write this returns `Status::MemNeeded`
             // (`LZMA_BUF_ERROR`), which is not fatal: decoding can go on with more input.
             let status = self.process(&mut PartialBuffer::new(&[]), output, Action::Run)?;
@@ -304,6 +305,9 @@ mod tests {
 
             let mut buf = vec![0; 5 * block.len()];
             let mut output = WriteBuffer::new_initialized(&mut buf);
+            // This doesn't wait until the whole buffer is full.
+            assert!(!decoder.flush(&mut output).unwrap());
+            assert!((1..=64 << 10).contains(&output.written_len()));
             while !decoder.decode(&mut input, &mut output).unwrap() {}
             assert!(output.written() == [block; 4].concat());
         }
