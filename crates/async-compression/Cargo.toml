@@ -142,6 +142,10 @@ name = "reader-error"
 required-features = ["gzip", "tokio", "futures-io"]
 
 [[test]]
+name = "writer-error"
+required-features = ["gzip", "zstd", "tokio", "futures-io"]
+
+[[test]]
 name = "xz"
 required-features = ["xz"]
 

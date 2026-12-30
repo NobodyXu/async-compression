@@ -1,7 +1,7 @@
 use crate::{
     codecs::EncodeV2,
     core::util::{PartialBuffer, WriteBuffer},
-    generic::write::AsyncBufWrite,
+    generic::{write::AsyncBufWrite, DeferredError},
 };
 use std::{
     io,
@@ -21,12 +21,14 @@ enum State {
 #[derive(Debug)]
 pub struct Encoder {
     state: State,
+    writer_error: DeferredError,
 }
 
 impl Default for Encoder {
     fn default() -> Self {
         Self {
             state: State::Encoding,
+            writer_error: DeferredError::default(),
         }
     }
 }
@@ -47,8 +49,15 @@ impl Encoder {
         mut writer: Pin<&mut dyn AsyncBufWrite>,
         encoder: &mut dyn EncodeV2,
     ) -> Poll<io::Result<()>> {
+        self.writer_error.take()?;
+
         loop {
-            let mut output = ready!(writer.as_mut().poll_partial_flush_buf(cx))?;
+            let mut output = match ready!(writer.as_mut().poll_partial_flush_buf(cx)) {
+                Ok(output) => output,
+                Err(err) => {
+                    return Poll::Ready(self.writer_error.defer(err, !input.written().is_empty()))
+                }
+            };
             let output = &mut output.write_buffer;
 
             self.state = match self.state {
@@ -96,6 +105,8 @@ impl Encoder {
         mut writer: Pin<&mut dyn AsyncBufWrite>,
         encoder: &mut dyn EncodeV2,
     ) -> Poll<io::Result<()>> {
+        self.writer_error.take()?;
+
         loop {
             let mut output = ready!(writer.as_mut().poll_partial_flush_buf(cx))?;
             let output = &mut output.write_buffer;
@@ -120,6 +131,8 @@ impl Encoder {
         mut writer: Pin<&mut dyn AsyncBufWrite>,
         encoder: &mut dyn EncodeV2,
     ) -> Poll<io::Result<()>> {
+        self.writer_error.take()?;
+
         loop {
             let mut output = ready!(writer.as_mut().poll_partial_flush_buf(cx))?;
             let output = &mut output.write_buffer;
