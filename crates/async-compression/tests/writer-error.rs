@@ -99,11 +99,14 @@ macro_rules! tests {
                             // early. The next operation has to return it.
                             if !input.is_empty() {
                                 short_writes += 1;
+                                let writer_errors = encoder.get_ref().errors;
                                 assert_failed(if flush_after_short_write {
                                     encoder.flush().await
                                 } else {
                                     encoder.write(input).await.map(drop)
                                 });
+                                // It is the deferred error, not a new one.
+                                assert_eq!(encoder.get_ref().errors, writer_errors);
                                 errors += 1;
                             }
                         }
