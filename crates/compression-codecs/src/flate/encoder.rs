@@ -7,6 +7,8 @@ use std::io;
 pub struct FlateEncoder {
     compress: Compress,
     flushed: bool,
+    /// The rest of a sync flush that did not fit in the output buffer, still to be copied out.
+    flush_buf: PartialBuffer<Vec<u8>>,
 }
 
 impl FlateEncoder {
@@ -15,6 +17,7 @@ impl FlateEncoder {
         Self {
             compress: Compress::new(level, zlib_header),
             flushed: true,
+            flush_buf: PartialBuffer::new(Vec::new()),
         }
     }
 
@@ -42,6 +45,21 @@ impl FlateEncoder {
 
         Ok(status)
     }
+
+    /// Copies out what is left of an earlier sync flush. Returns `true` once nothing is left.
+    fn drain_flush_buf(&mut self, output: &mut WriteBuffer<'_>) -> bool {
+        if self.flush_buf.unwritten().is_empty() {
+            return true;
+        }
+        output.copy_unwritten_from(&mut self.flush_buf);
+        if self.flush_buf.unwritten().is_empty() {
+            self.flush_buf.get_mut().clear();
+            self.flush_buf.reset();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl EncodeV2 for FlateEncoder {
@@ -50,6 +68,9 @@ impl EncodeV2 for FlateEncoder {
         input: &mut PartialBuffer<&[u8]>,
         output: &mut WriteBuffer<'_>,
     ) -> io::Result<()> {
+        if !self.drain_flush_buf(output) || output.has_no_spare_space() {
+            return Ok(());
+        }
         self.flushed = false;
         match self.encode(input, output, FlushCompress::None)? {
             Status::Ok => Ok(()),
@@ -63,6 +84,12 @@ impl EncodeV2 for FlateEncoder {
         // out sync blocks continuously and probably never complete flushing.
         if self.flushed {
             return Ok(true);
+        }
+
+        if !self.flush_buf.unwritten().is_empty() {
+            // The sync flush has already been issued, only its output is left to copy out.
+            self.flushed = self.drain_flush_buf(output);
+            return Ok(self.flushed);
         }
 
         self.encode(
@@ -83,12 +110,34 @@ impl EncodeV2 for FlateEncoder {
             }
         }
 
-        let internal_flushed = !output.has_no_spare_space();
-        self.flushed = internal_flushed;
-        Ok(internal_flushed)
+        if !output.has_no_spare_space() {
+            self.flushed = true;
+            return Ok(true);
+        }
+
+        // The output buffer is full, so the sync flush may not have completed. Finish it into our
+        // own buffer instead of issuing another sync flush next time: every sync flush emits a new
+        // 5-byte empty block, so an output buffer that is always filled again (for example 1 or 5
+        // bytes) would never see the flush complete.
+        let buf = self.flush_buf.get_mut();
+        loop {
+            buf.reserve(4096);
+            self.compress
+                .compress_vec(&[], buf, FlushCompress::Sync)
+                .map_err(io::Error::from)?;
+            if buf.len() < buf.capacity() {
+                break;
+            }
+        }
+
+        self.flushed = self.drain_flush_buf(output);
+        Ok(self.flushed)
     }
 
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> io::Result<bool> {
+        if !self.drain_flush_buf(output) || output.has_no_spare_space() {
+            return Ok(false);
+        }
         self.flushed = false;
         match self.encode(
             &mut PartialBuffer::new(&[][..]),
@@ -98,6 +147,48 @@ impl EncodeV2 for FlateEncoder {
             Status::Ok => Ok(false),
             Status::StreamEnd => Ok(true),
             Status::BufError => Err(io::Error::other("unexpected BufError")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Calls `f` with an output buffer of `len` bytes.
+    fn step<T>(out: &mut Vec<u8>, len: usize, f: impl FnOnce(&mut WriteBuffer<'_>) -> T) -> T {
+        let mut buf = vec![0; len];
+        let mut output = WriteBuffer::new_initialized(&mut buf);
+        let res = f(&mut output);
+        out.extend_from_slice(output.written());
+        res
+    }
+
+    /// The rest of the flush may fill the output buffer, there is no space left to encode then.
+    #[test]
+    fn continue_after_unfinished_flush() {
+        let data: Vec<u8> = (0..3000u32).map(|i| (i * i % 251) as u8).collect();
+
+        for len in 1..100 {
+            let mut encoder = FlateEncoder::new(flate2::Compression::default().into(), true);
+            let mut out = Vec::new();
+
+            for chunk in data.chunks(1000) {
+                let mut input = PartialBuffer::new(chunk);
+                while !input.unwritten().is_empty() {
+                    step(&mut out, len, |output| {
+                        EncodeV2::encode(&mut encoder, &mut input, output)
+                    })
+                    .unwrap();
+                }
+                step(&mut out, len, |output| encoder.flush(output)).unwrap();
+            }
+            while !step(&mut out, len, |output| encoder.finish(output)).unwrap() {}
+
+            let mut decoded = Vec::new();
+            let mut decoder = flate2::read::ZlibDecoder::new(&out[..]);
+            io::Read::read_to_end(&mut decoder, &mut decoded).unwrap();
+            assert!(decoded == data, "output buffer of {} bytes", len);
         }
     }
 }
