@@ -12,6 +12,28 @@ asynchronous IO types.
 - [Crates.io][2]
 - [Releases][releases]
 
+## Minimum supported Rust version
+
+The minimum supported Rust version (MSRV) is the `rust-version` declared in
+`Cargo.toml`, currently 1.83. It covers the library with every stable feature;
+the unstable backends and the test suite need newer toolchains.
+
+Some of our dependencies require a newer Rust in their latest releases, so on
+the MSRV you need a lockfile that respects `rust-version`. Declare
+`rust-version` in your own `Cargo.toml` (the resolver uses your workspace's
+value, not ours), then generate the lockfile with any Cargo 1.84 or newer:
+
+```bash
+CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo generate-lockfile
+```
+
+`deflate64` 0.1.11 and later need Rust 1.87 but do not declare it, so with the
+`deflate64` feature on a toolchain older than 1.87 also run:
+
+```bash
+cargo update -p deflate64 --precise 0.1.10
+```
+
 ## Development
 
 When developing you will need to enable appropriate features for the different
