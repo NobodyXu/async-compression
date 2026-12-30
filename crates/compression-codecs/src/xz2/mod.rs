@@ -17,6 +17,8 @@ use std::io;
 ///
 /// A multi-threaded decoder waits until all the output space is used. With a lot of space its threads
 /// would run out of input before the caller can provide more.
+///
+/// This also applies to `Xz2Encoder::encode`, where it only splits the output into more calls.
 const MAX_OUTPUT_WITHOUT_INPUT: usize = 64 * 1024;
 
 fn process(

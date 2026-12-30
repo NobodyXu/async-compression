@@ -17,8 +17,8 @@ enum State {
 pub struct Decoder {
     state: State,
     multiple_members: bool,
-    /// An error of the reader, kept until everything decoded so far has been returned.
-    pub reader_error: Option<AssertUnwindSafe<std::io::Error>>,
+    /// Error of the inner reader which is returned after the data that was read before it.
+    reader_error: Option<AssertUnwindSafe<std::io::Error>>,
 }
 
 impl Default for Decoder {
@@ -34,6 +34,20 @@ impl Default for Decoder {
 impl Decoder {
     pub fn multiple_members(&mut self, enabled: bool) {
         self.multiple_members = enabled;
+    }
+
+    /// Returns `err` from this read, or from the next one if there is already some output.
+    pub fn on_reader_error(&mut self, err: std::io::Error, output: &WriteBuffer<'_>) -> Result<()> {
+        if output.written_len() > 0 {
+            self.reader_error = Some(AssertUnwindSafe(err));
+            Ok(())
+        } else {
+            Err(err)
+        }
+    }
+
+    pub fn take_reader_error(&mut self) -> Option<std::io::Error> {
+        self.reader_error.take().map(|err| err.0)
     }
 
     pub fn do_poll_read(
@@ -175,7 +189,7 @@ macro_rules! impl_decoder {
     () => {
         use crate::generic::bufread::Decoder as GenericDecoder;
 
-        use std::{ops::ControlFlow, panic::AssertUnwindSafe, task::ready};
+        use std::{ops::ControlFlow, task::ready};
 
         use pin_project_lite::pin_project;
 
@@ -235,8 +249,8 @@ macro_rules! impl_decoder {
             }
 
             loop {
-                let polled = match inner.reader_error.take() {
-                    Some(err) => Poll::Ready(Err(err.0)),
+                let polled = match inner.take_reader_error() {
+                    Some(err) => Poll::Ready(Err(err)),
                     None => reader.as_mut().poll_fill_buf(cx),
                 };
                 let mut input = PartialBuffer::new(match polled {
@@ -246,13 +260,13 @@ macro_rules! impl_decoder {
                         if output.written().is_empty() {
                             inner.flush(output, decoder)?;
                         }
-                        if output.written().is_empty() {
-                            return no_input.map_ok(|_| ());
-                        }
-                        if let Poll::Ready(Err(err)) = no_input {
-                            inner.reader_error = Some(AssertUnwindSafe(err));
-                        }
-                        return Poll::Ready(Ok(()));
+                        return match no_input {
+                            Poll::Ready(Err(err)) => {
+                                Poll::Ready(inner.on_reader_error(err, output))
+                            }
+                            _ if output.written().is_empty() => Poll::Pending,
+                            _ => Poll::Ready(Ok(())),
+                        };
                     }
                 });
 
