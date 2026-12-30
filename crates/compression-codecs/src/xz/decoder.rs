@@ -49,6 +49,18 @@ impl XzDecoder {
             skip_padding: None,
         }
     }
+
+    /// See [`Xz2Decoder::parallel_with_threading_mem_limit`].
+    #[cfg(feature = "xz-parallel")]
+    pub fn parallel_with_threading_mem_limit(
+        threads: std::num::NonZeroU32,
+        threading_memlimit: u64,
+    ) -> Self {
+        Self {
+            inner: Xz2Decoder::parallel_with_threading_mem_limit(threads, threading_memlimit),
+            skip_padding: None,
+        }
+    }
 }
 
 impl DecodeV2 for XzDecoder {

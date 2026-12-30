@@ -161,6 +161,28 @@ impl Decoder {
             ControlFlow::Continue(())
         }
     }
+
+    /// Writes everything that can be decoded from the input so far.
+    ///
+    /// Call this before returning `Poll::Pending` or an error of the reader. The reader only wakes
+    /// the task for more input, so output that background threads are still producing would be
+    /// stuck in the decoder until then, or lost after an error.
+    pub fn flush(
+        &mut self,
+        output: &mut WriteBuffer<'_>,
+        decoder: &mut dyn DecodeV2,
+    ) -> Result<()> {
+        if let State::Decoding = self.state {
+            if let Err(err) = decoder.flush(output) {
+                if output.written_len() == 0 {
+                    self.state = State::Done;
+                    return Err(err);
+                }
+                self.state = State::Error(AssertUnwindSafe(err));
+            }
+        }
+        Ok(())
+    }
 }
 
 macro_rules! impl_decoder {
@@ -220,10 +242,6 @@ macro_rules! impl_decoder {
             cx: &mut Context<'_>,
             output: &mut WriteBuffer<'_>,
         ) -> Poll<Result<()>> {
-            if let Some(err) = inner.take_reader_error() {
-                return Poll::Ready(Err(err));
-            }
-
             if let ControlFlow::Break(res) =
                 inner.do_poll_read(output, decoder, &mut PartialBuffer::new(&[][..]), true)
             {
@@ -231,13 +249,25 @@ macro_rules! impl_decoder {
             }
 
             loop {
-                let mut input = PartialBuffer::new(match reader.as_mut().poll_fill_buf(cx) {
+                let polled = match inner.take_reader_error() {
+                    Some(err) => Poll::Ready(Err(err)),
+                    None => reader.as_mut().poll_fill_buf(cx),
+                };
+                let mut input = PartialBuffer::new(match polled {
                     Poll::Ready(Ok(input)) => input,
-                    Poll::Ready(Err(err)) => {
-                        return Poll::Ready(inner.on_reader_error(err, output))
+                    // There is no more input for now, return everything decoded so far first.
+                    no_input => {
+                        if output.written().is_empty() {
+                            inner.flush(output, decoder)?;
+                        }
+                        return match no_input {
+                            Poll::Ready(Err(err)) => {
+                                Poll::Ready(inner.on_reader_error(err, output))
+                            }
+                            _ if output.written().is_empty() => Poll::Pending,
+                            _ => Poll::Ready(Ok(())),
+                        };
                     }
-                    Poll::Pending if output.written().is_empty() => return Poll::Pending,
-                    _ => return Poll::Ready(Ok(())),
                 });
 
                 let control_flow = inner.do_poll_read(output, decoder, &mut input, false);

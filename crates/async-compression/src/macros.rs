@@ -503,6 +503,10 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
             }
 
             /// Creates a new multi-threaded decoder.
+            ///
+            /// This allows no memory for decoding in parallel, so only one thread is used. Use
+            /// [`parallel_with_threading_mem_limit`](Self::parallel_with_threading_mem_limit) to
+            /// decode in parallel.
             #[cfg(feature = "xz-parallel")]
             pub fn parallel(read: $inner, threads: std::num::NonZeroU32) -> Self {
                 use std::convert::TryInto;
@@ -517,6 +521,8 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
 
             /// Creates a new multi-threaded decoder with the specified limit of memory.
             ///
+            /// Like [`parallel`](Self::parallel) this only uses one thread.
+            ///
             /// # Errors
             ///
             /// An IO error may be returned during decoding if the specified limit is too small.
@@ -526,6 +532,38 @@ algos!(@algo zstd ["zstd-zrip"] #[cfg(async_compression_unstable)] ZripDecoder Z
                     inner: crate::$($mod::)+generic::Decoder::new(
                         read,
                         crate::codecs::XzDecoder::parallel(threads, memlimit),
+                    ),
+                }
+            }
+
+            /// Creates a new multi-threaded decoder that decodes blocks in parallel, as long as
+            /// that takes at most `threading_memlimit` bytes of memory.
+            ///
+            /// Each thread keeps a whole block in memory, compressed and uncompressed. That is up
+            /// to 56 MiB per thread for files compressed with preset 6, the default of `xz`, and
+            /// 448 MiB for preset 9. With a lower limit fewer threads are used. The limit never
+            /// makes decoding fail, a single thread may use more.
+            ///
+            /// Only files with several blocks whose headers contain their sizes can be decoded in
+            /// parallel. `XzEncoder::parallel` and `xz -T4` write such files. The compressed data
+            /// also has to arrive in large chunks, for example from a `BufReader` with a capacity
+            /// of 256 KiB, or the threads run out of input.
+            ///
+            /// Decoding blocks the task while it waits for the threads, so consider running it
+            /// where blocking is fine.
+            #[cfg(feature = "xz-parallel")]
+            pub fn parallel_with_threading_mem_limit(
+                read: $inner,
+                threads: std::num::NonZeroU32,
+                threading_memlimit: u64,
+            ) -> Self {
+                Self {
+                    inner: crate::$($mod::)+generic::Decoder::new(
+                        read,
+                        crate::codecs::XzDecoder::parallel_with_threading_mem_limit(
+                            threads,
+                            threading_memlimit,
+                        ),
                     ),
                 }
             }
