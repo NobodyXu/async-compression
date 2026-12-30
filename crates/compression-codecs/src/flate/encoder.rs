@@ -68,7 +68,7 @@ impl EncodeV2 for FlateEncoder {
         input: &mut PartialBuffer<&[u8]>,
         output: &mut WriteBuffer<'_>,
     ) -> io::Result<()> {
-        if !self.drain_flush_buf(output) {
+        if !self.drain_flush_buf(output) || output.has_no_spare_space() {
             return Ok(());
         }
         self.flushed = false;
@@ -135,7 +135,7 @@ impl EncodeV2 for FlateEncoder {
     }
 
     fn finish(&mut self, output: &mut WriteBuffer<'_>) -> io::Result<bool> {
-        if !self.drain_flush_buf(output) {
+        if !self.drain_flush_buf(output) || output.has_no_spare_space() {
             return Ok(false);
         }
         self.flushed = false;
@@ -147,6 +147,48 @@ impl EncodeV2 for FlateEncoder {
             Status::Ok => Ok(false),
             Status::StreamEnd => Ok(true),
             Status::BufError => Err(io::Error::other("unexpected BufError")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Calls `f` with an output buffer of `len` bytes.
+    fn step<T>(out: &mut Vec<u8>, len: usize, f: impl FnOnce(&mut WriteBuffer<'_>) -> T) -> T {
+        let mut buf = vec![0; len];
+        let mut output = WriteBuffer::new_initialized(&mut buf);
+        let res = f(&mut output);
+        out.extend_from_slice(output.written());
+        res
+    }
+
+    /// The rest of the flush may fill the output buffer, there is no space left to encode then.
+    #[test]
+    fn continue_after_unfinished_flush() {
+        let data: Vec<u8> = (0..3000u32).map(|i| (i * i % 251) as u8).collect();
+
+        for len in 1..100 {
+            let mut encoder = FlateEncoder::new(flate2::Compression::default().into(), true);
+            let mut out = Vec::new();
+
+            for chunk in data.chunks(1000) {
+                let mut input = PartialBuffer::new(chunk);
+                while !input.unwritten().is_empty() {
+                    step(&mut out, len, |output| {
+                        EncodeV2::encode(&mut encoder, &mut input, output)
+                    })
+                    .unwrap();
+                }
+                step(&mut out, len, |output| encoder.flush(output)).unwrap();
+            }
+            while !step(&mut out, len, |output| encoder.finish(output)).unwrap() {}
+
+            let mut decoded = Vec::new();
+            let mut decoder = flate2::read::ZlibDecoder::new(&out[..]);
+            io::Read::read_to_end(&mut decoder, &mut decoded).unwrap();
+            assert!(decoded == data, "output buffer of {} bytes", len);
         }
     }
 }
